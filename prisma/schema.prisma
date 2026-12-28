@@ -1,0 +1,349 @@
+// Auqaf Rawalpindi – Digital Document Management System
+// Row-level security, grants and audit immutability: see prisma/sql/security.sql
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_ADMIN_URL")
+}
+
+enum DesignationType {
+  ZONAL_ADMINISTRATOR
+  SECRETARY
+  DIRECTOR_ADMINISTRATION
+  DIRECTOR_STATE_AUQAF
+  MANAGER
+  STAFF
+}
+
+enum DocumentStatus {
+  PENDING_REVIEW
+  UNDER_REVIEW
+  APPROVED
+  SIGNED
+  REJECTED
+  ARCHIVED
+}
+
+enum ScanStatus {
+  CLEAN
+  NOT_SCANNED
+}
+
+enum ApprovalAction {
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+}
+
+model Role {
+  code        String @id
+  name        String
+  description String
+  users       User[]
+
+  @@map("roles")
+}
+
+model User {
+  id                 String          @id @default(uuid()) @db.Uuid
+  fullName           String          @map("full_name")
+  employeeId         String          @unique @map("employee_id")
+  designation        String
+  designationType    DesignationType @map("designation_type")
+  department         String?
+  mobile             String?
+  email              String?
+  username           String          @unique
+  passwordHash       String          @map("password_hash")
+  roleCode           String          @map("role_code")
+  role               Role            @relation(fields: [roleCode], references: [code])
+  isActive           Boolean         @default(true) @map("is_active")
+  mustChangePassword Boolean         @default(true) @map("must_change_password")
+  failedLoginCount   Int             @default(0) @map("failed_login_count")
+  lockedUntil        DateTime?       @map("locked_until") @db.Timestamptz
+  lastLoginAt        DateTime?       @map("last_login_at") @db.Timestamptz
+  passwordChangedAt  DateTime?       @map("password_changed_at") @db.Timestamptz
+  createdById        String?         @map("created_by") @db.Uuid
+  createdAt          DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime        @updatedAt @map("updated_at") @db.Timestamptz
+
+  sessions       Session[]
+  documents      Document[]        @relation("uploader")
+  versions       DocumentVersion[]
+  approvals      ApprovalRecord[]
+  signings       SigningRecord[]
+  uploadHistory  UploadHistory[]
+  resetTokens    PasswordResetToken[] @relation("tokenUser")
+  passwordRequests PasswordRequest[]
+
+  @@index([roleCode])
+  @@map("users")
+}
+
+model Session {
+  id         String    @id @default(uuid()) @db.Uuid
+  tokenHash  String    @unique @map("token_hash")
+  userId     String    @map("user_id") @db.Uuid
+  user       User      @relation(fields: [userId], references: [id])
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  lastSeenAt DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz
+  ip         String?
+  userAgent  String?   @map("user_agent")
+  /// "Keep me signed in": no idle timeout, longer absolute lifetime
+  remember   Boolean   @default(false)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model LoginAttempt {
+  id        BigInt   @id @default(autoincrement())
+  ip        String
+  username  String
+  success   Boolean
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([ip, createdAt])
+  @@index([username, createdAt])
+  @@map("login_attempts")
+}
+
+model PasswordResetToken {
+  id          String    @id @default(uuid()) @db.Uuid
+  tokenHash   String    @unique @map("token_hash")
+  userId      String    @map("user_id") @db.Uuid
+  user        User      @relation("tokenUser", fields: [userId], references: [id])
+  createdById String    @map("created_by") @db.Uuid
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz
+  usedAt      DateTime? @map("used_at") @db.Timestamptz
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  @@map("password_reset_tokens")
+}
+
+/// "Forgot password" requests shown to the Zonal Administrator.
+model PasswordRequest {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  user       User      @relation(fields: [userId], references: [id])
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  resolvedAt DateTime? @map("resolved_at") @db.Timestamptz
+
+  @@index([userId])
+  @@map("password_requests")
+}
+
+model DocumentCategory {
+  id        String     @id @default(uuid()) @db.Uuid
+  name      String     @unique
+  code      String     @unique
+  isActive  Boolean    @default(true) @map("is_active")
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  documents Document[]
+
+  @@map("document_categories")
+}
+
+model Document {
+  id               String            @id @db.Uuid
+  documentNo       String            @unique @map("document_no")
+  submissionRef    String            @map("submission_ref")
+  title            String
+  description      String
+  categoryId       String?           @map("category_id") @db.Uuid
+  category         DocumentCategory? @relation(fields: [categoryId], references: [id])
+  referenceNo      String?           @map("reference_no")
+  documentDate     DateTime?         @map("document_date") @db.Date
+  department       String?
+  officeLocation   String?           @map("office_location")
+  remarks          String?
+  uploaderId       String            @map("uploader_id") @db.Uuid
+  uploader         User              @relation("uploader", fields: [uploaderId], references: [id])
+  status           DocumentStatus    @default(PENDING_REVIEW)
+  currentVersionId String?           @map("current_version_id") @db.Uuid
+  signedVersionId  String?           @map("signed_version_id") @db.Uuid
+  directorVisible  Boolean           @default(true) @map("director_visible")
+  rejectionRemarks String?           @map("rejection_remarks")
+  archivedFrom     DocumentStatus?   @map("archived_from")
+  deletedAt        DateTime?         @map("deleted_at") @db.Timestamptz
+  deletedById      String?           @map("deleted_by") @db.Uuid
+  deleteReason     String?           @map("delete_reason")
+  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt        DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+
+  versions  DocumentVersion[]
+  approvals ApprovalRecord[]
+  signings  SigningRecord[]
+  history   UploadHistory[]
+
+  @@index([status])
+  @@index([uploaderId])
+  @@index([categoryId])
+  @@index([createdAt])
+  @@index([referenceNo])
+  @@index([submissionRef])
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id               String     @id @db.Uuid
+  documentId       String     @map("document_id") @db.Uuid
+  document         Document   @relation(fields: [documentId], references: [id])
+  versionNo        Int        @map("version_no")
+  storageKey       String     @unique @map("storage_key")
+  originalFilename String     @map("original_filename")
+  extension        String
+  mimeType         String     @map("mime_type")
+  sizeBytes        BigInt     @map("size_bytes")
+  sha256           String
+  scanStatus       ScanStatus @map("scan_status")
+  uploadedById     String     @map("uploaded_by") @db.Uuid
+  uploadedBy       User       @relation(fields: [uploadedById], references: [id])
+  replaceReason    String?    @map("replace_reason")
+  createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz
+
+  @@unique([documentId, versionNo])
+  @@map("document_versions")
+}
+
+model ApprovalRecord {
+  id         String         @id @default(uuid()) @db.Uuid
+  documentId String         @map("document_id") @db.Uuid
+  document   Document       @relation(fields: [documentId], references: [id])
+  action     ApprovalAction
+  remarks    String?
+  versionId  String?        @map("version_id") @db.Uuid
+  actorId    String         @map("actor_id") @db.Uuid
+  actor      User           @relation(fields: [actorId], references: [id])
+  createdAt  DateTime       @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([documentId])
+  @@map("approval_records")
+}
+
+model SigningRecord {
+  id                String    @id @default(uuid()) @db.Uuid
+  eventId           String    @unique @map("event_id")
+  documentId        String    @map("document_id") @db.Uuid
+  document          Document  @relation(fields: [documentId], references: [id])
+  versionId         String    @map("version_id") @db.Uuid
+  versionNo         Int       @map("version_no")
+  signerId          String    @map("signer_id") @db.Uuid
+  signer            User      @relation(fields: [signerId], references: [id])
+  signerName        String    @map("signer_name")
+  signerDesignation String    @map("signer_designation")
+  remarks           String?
+  signedAt          DateTime  @default(now()) @map("signed_at") @db.Timestamptz
+  revokedAt         DateTime? @map("revoked_at") @db.Timestamptz
+  revokedReason     String?   @map("revoked_reason")
+
+  @@index([documentId])
+  @@index([signedAt])
+  @@map("signing_records")
+}
+
+model UploadHistory {
+  id               String   @id @default(uuid()) @db.Uuid
+  userId           String   @map("user_id") @db.Uuid
+  user             User     @relation(fields: [userId], references: [id])
+  documentId       String   @map("document_id") @db.Uuid
+  document         Document @relation(fields: [documentId], references: [id])
+  submissionRef    String   @map("submission_ref")
+  originalFilename String   @map("original_filename")
+  sizeBytes        BigInt   @map("size_bytes")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([userId, createdAt])
+  @@map("upload_history")
+}
+
+model DocumentAuditLog {
+  id         BigInt   @id @default(autoincrement())
+  action     String
+  documentId String?  @map("document_id") @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  actorName  String?  @map("actor_name")
+  details    Json?
+  ip         String?
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([documentId])
+  @@index([actorId])
+  @@index([createdAt])
+  @@map("document_audit_logs")
+}
+
+model AdminAuditLog {
+  id           BigInt   @id @default(autoincrement())
+  action       String
+  actorId      String?  @map("actor_id") @db.Uuid
+  actorName    String?  @map("actor_name")
+  targetUserId String?  @map("target_user_id") @db.Uuid
+  details      Json?
+  ip           String?
+  userAgent    String?  @map("user_agent")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([actorId])
+  @@index([createdAt])
+  @@map("admin_audit_logs")
+}
+
+model SystemSetting {
+  key         String   @id
+  value       Json
+  updatedById String?  @map("updated_by") @db.Uuid
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("system_settings")
+}
+
+model Counter {
+  kind  String
+  year  Int
+  value Int
+
+  @@id([kind, year])
+  @@map("counters")
+}
+
+/// Encrypted integration secrets (e.g. Google Drive refresh token). SYSTEM context only.
+model IntegrationSecret {
+  key       String   @id
+  value     String
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("integration_secrets")
+}
+
+/// Files being uploaded in chunks (Vercel limits each request to ~4.5 MB).
+model UploadStage {
+  id          String        @id @default(uuid()) @db.Uuid
+  userId      String        @map("user_id") @db.Uuid
+  filename    String
+  sizeBytes   Int           @map("size_bytes")
+  totalChunks Int           @map("total_chunks")
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  chunks      UploadChunk[]
+
+  @@index([userId])
+  @@map("upload_stages")
+}
+
+model UploadChunk {
+  stageId String      @map("stage_id") @db.Uuid
+  stage   UploadStage @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  index   Int
+  data    Bytes
+
+  @@id([stageId, index])
+  @@map("upload_chunks")
+}
